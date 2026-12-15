@@ -166,3 +166,27 @@ func TestPopView_ConcurrentWithWrites(t *testing.T) {
 		}
 	}
 }
+
+func TestOptimizedViewCacheUsesDisplaySize(t *testing.T) {
+	Initialize()
+	t.Cleanup(Flush)
+	c := testViewConfig()
+	c.OptimizeImages = true
+	c.ImageEffect = "smart-zoom"
+	c.ImageEffectAmount = 120
+	c.ClientData = config.ClientData{Width: 1080, Height: 720, PixelRatio: 2}
+	AssetToCache(1, c, "panel", "/asset/new")
+	c.ClientData.PixelRatio = 1
+	if _, ok := PopView[int](c, "panel", "/asset/new"); ok {
+		t.Error("reused a photo prepared for a different pixel ratio")
+	}
+	c.ClientData.PixelRatio = 2
+	c.ImageEffectAmount = 130
+	if _, ok := PopView[int](c, "panel", "/asset/new"); ok {
+		t.Error("reused a photo prepared for a different zoom amount")
+	}
+	c.ImageEffectAmount = 120
+	if _, ok := PopView[int](c, "panel", "/asset/new"); !ok {
+		t.Error("missing photo for original pixel ratio")
+	}
+}

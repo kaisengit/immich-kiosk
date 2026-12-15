@@ -134,6 +134,17 @@ func AssetToCacheWithPosition[T any](viewDataToAdd T, requestConfig *config.Conf
 	assetToCache(viewDataToAdd, requestConfig, deviceID, url, position)
 }
 
+// A prefetched photo is already resized. Form values such as display
+// dimensions can change without changing the device ID or request URL.
+func requestViewKey(c *config.Config, url, deviceID string) string {
+	if c.OptimizeImages {
+		client := c.ClientData
+		url = fmt.Sprintf("%s:optimized:%dx%d@%g:%s:%s:%d:%t", url, client.Width, client.Height,
+			client.PixelRatio, c.ImageFit, c.ImageEffect, c.ImageEffectAmount, c.UseOriginalImage)
+	}
+	return ViewCacheKey(url, deviceID)
+}
+
 // viewMu serialises read-modify-write updates to view queues. go-cache locks
 // individual Get/Set calls, but not the gap between them, so without this
 // concurrent prefetches, video-ready prepends and pops for the same device
@@ -147,7 +158,7 @@ var viewMu sync.Mutex
 func assetToCache[T any](viewDataToAdd T, requestConfig *config.Config, deviceID, url string, position Position) {
 	utils.TrimHistory(&requestConfig.History, kiosk.HistoryLimit)
 
-	viewCacheKey := ViewCacheKey(url, deviceID)
+	viewCacheKey := requestViewKey(requestConfig, url, deviceID)
 
 	viewMu.Lock()
 	defer viewMu.Unlock()
@@ -182,7 +193,7 @@ func assetToCache[T any](viewDataToAdd T, requestConfig *config.Config, deviceID
 // deleted once the queue is drained.
 func PopView[T any](requestConfig *config.Config, deviceID, url string) (T, bool) {
 	var zero T
-	key := ViewCacheKey(url, deviceID)
+	key := requestViewKey(requestConfig, url, deviceID)
 
 	viewMu.Lock()
 	defer viewMu.Unlock()

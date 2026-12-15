@@ -2,6 +2,7 @@ package routes
 
 import (
 	"bytes"
+	"encoding/base64"
 	"image/jpeg"
 	"net/http"
 	"net/http/httptest"
@@ -83,7 +84,7 @@ func TestNewAsset_RendersRandomImage(t *testing.T) {
 	rt.immich.Handle("POST /api/search/random", respondJSON(http.StatusOK, "["+imageAssetJSON("img-1", 4, 3)+"]"))
 	rt.immich.Handle("GET /api/assets/img-1/thumbnail", respondPNG(t, 4, 3))
 
-	rec, err := rt.serve(NewAsset(rt.cfg, rt.com), http.MethodGet, "/asset/new")
+	rec, err := rt.serve(NewAsset(rt.cfg, rt.com), http.MethodPost, "/asset/new")
 	if err != nil {
 		t.Fatalf("NewAsset() error = %v", err)
 	}
@@ -165,7 +166,7 @@ func TestNewAsset_RendersErrorWhenImmichFails(t *testing.T) {
 	rt := newRouteTest(t)
 	rt.immich.Handle("POST /api/search/random", respondJSON(http.StatusInternalServerError, `{"message":"immich is down"}`))
 
-	rec, err := rt.serve(NewAsset(rt.cfg, rt.com), http.MethodGet, "/asset/new")
+	rec, err := rt.serve(NewAsset(rt.cfg, rt.com), http.MethodPost, "/asset/new")
 	if err != nil {
 		t.Fatalf("NewAsset() error = %v, want the error rendered as a page", err)
 	}
@@ -193,7 +194,8 @@ func TestPreviousAsset_MatchesNewAssetImage(t *testing.T) {
 
 	form := url.Values{
 		"client_width":    {"200"},
-		"client_height":   {"150"},
+		"client_height":   {"100"},
+		"image_fit":       {"cover"},
 		"optimize_images": {"true"},
 	}
 
@@ -216,6 +218,13 @@ func TestPreviousAsset_MatchesNewAssetImage(t *testing.T) {
 	newImg := fetchMainImage(t, newRec.Body.String())
 	prevImg := fetchMainImage(t, prevRec.Body.String())
 
+	info, err := jpeg.DecodeConfig(bytes.NewReader(prevImg.Body.Bytes()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Width != 200 || info.Height != 150 {
+		t.Errorf("history image = %dx%d, want 200x150 for cover", info.Width, info.Height)
+	}
 	if got := prevImg.Header().Get("Content-Type"); got != "image/jpeg" {
 		t.Errorf("previous image Content-Type = %q, want image/jpeg", got)
 	}
@@ -259,4 +268,100 @@ func mainImageSrc(t *testing.T, body string) string {
 		t.Fatalf("main image has no src: %s", tag)
 	}
 	return m[1]
+}
+
+func TestImage_OptimizedDimensions(t *testing.T) {
+	for _, tc := range []struct {
+		name, options string
+		width, height int
+	}{
+		{"contain", "", 80, 60},
+		{"cover", "image_fit=cover", 100, 75},
+		{"zoom contain", "image_effect=zoom", 96, 72},
+		{"zoom cover", "image_effect=zoom&image_fit=cover", 120, 90},
+		{"smart zoom forces cover", "image_effect=smart-zoom", 120, 90},
+		{"custom smart zoom at 2x density", "image_effect=smart-zoom&image_effect_amount=130&client_pixel_ratio=2", 260, 195},
+		{"fractional pixel ratio", "client_pixel_ratio=1.5", 120, 90},
+		{"no enlargement", "image_effect=smart-zoom&client_pixel_ratio=4", 400, 300},
+		{"invalid pixel ratio", "client_pixel_ratio=-1", 80, 60},
+		{"height constrains cover", "image_fit=cover&client_width=48", 80, 60},
+		{"height constrains smart zoom", "image_effect=smart-zoom&client_width=48&image_effect_amount=130", 104, 78},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rt := newRouteTest(t)
+			rt.immich.Handle("POST /api/search/random", respondJSON(http.StatusOK, "["+imageAssetJSON("sample", 400, 300)+"]"))
+			rt.immich.Handle("GET /api/assets/sample/thumbnail", respondPNG(t, 400, 300))
+
+			rt.cfg.OptimizeImages = true
+			rt.cfg.ClientData.Width = 100
+			rt.cfg.ClientData.Height = 60
+			rt.cfg.ImageEffectAmount = 120
+			rec, err := rt.serve(Image(rt.cfg, rt.com), http.MethodGet, "/image?"+tc.options)
+			if err != nil {
+				t.Fatal(err)
+			}
+			info, err := jpeg.DecodeConfig(rec.Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if info.Width != tc.width || info.Height != tc.height {
+				t.Errorf("got %dx%d, want %dx%d", info.Width, info.Height, tc.width, tc.height)
+			}
+		})
+	}
+}
+
+func TestNewAsset_OptimizedOriginal(t *testing.T) {
+	for _, delivery := range []string{kiosk.ImageDeliveryURL, kiosk.ImageDeliveryInline} {
+		t.Run(delivery, func(t *testing.T) {
+			rt := newRouteTest(t)
+			rt.cfg.ImageDelivery = delivery
+			rt.cfg.UseOriginalImage = true
+			rt.cfg.OptimizeImages = true
+			rt.cfg.ImageEffect = "smart-zoom"
+			rt.immich.Handle("POST /api/search/random", respondJSON(http.StatusOK, "["+imageAssetJSON("sample", 400, 300)+"]"))
+			rt.immich.Handle("GET /api/assets/sample/original", respondPNG(t, 400, 300))
+			rt.immich.Handle("GET /api/faces", respondJSON(http.StatusOK, "[]"))
+
+			form := url.Values{"client_width": {"100"}, "client_height": {"60"}, "client_pixel_ratio": {"2"}}
+			rec, err := rt.servePost(NewAsset(rt.cfg, rt.com), "/asset/new", form)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body := rec.Body.String()
+			var data []byte
+			if delivery == kiosk.ImageDeliveryURL {
+				data = fetchMainImage(t, body).Body.Bytes()
+			} else {
+				checkBackgroundSize(t, body, 100, 60)
+				src := strings.TrimPrefix(mainImageSrc(t, body), "data:image/jpeg;base64,")
+				data, err = base64.StdEncoding.DecodeString(src)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			info, err := jpeg.DecodeConfig(bytes.NewReader(data))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if info.Width != 240 || info.Height != 180 {
+				t.Errorf("got %dx%d, want 240x180", info.Width, info.Height)
+			}
+		})
+	}
+}
+
+func checkBackgroundSize(t *testing.T, body string, width, height int) {
+	t.Helper()
+	background := regexp.MustCompile(`<img[^>]*src="data:image/jpeg;base64,([^"]+)"[^>]*alt="Blurred image background"`).FindStringSubmatch(body)
+	if background == nil {
+		t.Fatal("missing inline background")
+	}
+	blur, err := jpeg.DecodeConfig(base64.NewDecoder(base64.StdEncoding, strings.NewReader(background[1])))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if blur.Width > width || blur.Height > height {
+		t.Errorf("background exceeds viewport: %dx%d", blur.Width, blur.Height)
+	}
 }

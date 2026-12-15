@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"math"
 	"math/rand/v2"
 	"net/http"
 	"slices"
@@ -638,7 +639,11 @@ func processBlurredImage(img image.Image, assetType immich.AssetType, config con
 	}
 
 	startTime := time.Now()
-	imgBlur, err := utils.BlurImage(img, config.BackgroundBlurAmount, config.OptimizeImages, config.ClientData.Width, config.ClientData.Height)
+	// The foreground may include extra pixels for zoom. Keep blur work at viewport size.
+	client := config.ClientData
+	size := img.Bounds().Size()
+	fitsViewport := size.X <= client.Width && size.Y <= client.Height
+	imgBlur, err := utils.BlurImage(img, config.BackgroundBlurAmount, fitsViewport, client.Width, client.Height)
 	if err != nil {
 		return "", fmt.Errorf("blurring image: %w", err)
 	}
@@ -814,13 +819,51 @@ func handleFaceProcessing(img image.Image, asset *immich.Asset, config config.Co
 	return img
 }
 
-// prepareImageForView apply face processing, 0ptimize images (if wanted) and convertImages
+// optimizedImageBounds returns the fit box for the full photo. Cropping here
+// would invalidate the face coordinates used for positioning in the browser.
+func optimizedImageBounds(size image.Point, asset *immich.Asset, cfg *config.Config) image.Point {
+	client := cfg.ClientData
+	if client.Width <= 0 || client.Height <= 0 || size.X <= 0 || size.Y <= 0 {
+		return image.Point{}
+	}
+	if asset.Type != immich.ImageType || (cfg.LivePhotos && asset.LivePhotoVideoID != "") {
+		return image.Pt(client.Width, client.Height)
+	}
+
+	ratio := client.PixelRatio
+	if ratio <= 0 || math.IsNaN(ratio) || math.IsInf(ratio, 0) {
+		ratio = 1
+	}
+	smartZoom := cfg.ImageEffect == "smart-zoom"
+	if smartZoom || cfg.ImageEffect == "zoom" {
+		ratio *= max(1, float64(cfg.ImageEffectAmount)/100)
+	}
+
+	// Fit normally constrains both axes. For cover, only constrain the
+	// axis that needs the larger scale. Smart Zoom always renders as cover.
+	width := float64(client.Width) * ratio
+	height := float64(client.Height) * ratio
+	if smartZoom || cfg.ImageFit == "cover" {
+		if width/float64(size.X) >= height/float64(size.Y) {
+			height = float64(size.Y)
+		} else {
+			width = float64(size.X)
+		}
+	}
+	return image.Pt(
+		max(1, int(math.Round(min(width, float64(size.X))))),
+		max(1, int(math.Round(min(height, float64(size.Y))))),
+	)
+}
+
+// prepareImageForView applies face processing, optional resizing and output encoding.
 func prepareImageForView(img image.Image, asset *immich.Asset, requestConfig config.Config, metadata requestMetadata, isPrefetch bool) (string, string, color.RGBA, error) {
 	img = handleFaceProcessing(img, asset, requestConfig, metadata)
 
 	if requestConfig.OptimizeImages {
 		var err error
-		img, err = utils.OptimizeImage(img, requestConfig.ClientData.Width, requestConfig.ClientData.Height)
+		bounds := optimizedImageBounds(img.Bounds().Size(), asset, &requestConfig)
+		img, err = utils.OptimizeImage(img, bounds.X, bounds.Y)
 		if err != nil {
 			return "", "", color.RGBA{}, err
 		}

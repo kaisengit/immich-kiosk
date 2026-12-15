@@ -703,6 +703,7 @@ type BrowserData = {
     client_time: string;
     client_width: number;
     client_height: number;
+    client_pixel_ratio: number;
     fully_version?: string;
     fully_webview_version?: string;
     fully_android_version?: string;
@@ -722,6 +723,8 @@ function clientData(): BrowserData {
         client_time: formatRFC3339(new Date()),
         client_width: fullyKiosk.getDisplayDimensions().width,
         client_height: fullyKiosk.getDisplayDimensions().height,
+        // Fully reports physical pixels. Browser viewport dimensions use CSS pixels.
+        client_pixel_ratio: fullyKiosk.fully ? 1 : window.devicePixelRatio || 1,
     };
 
     if (kioskData.debug && fullyKiosk.fully !== undefined) {

@@ -149,7 +149,8 @@ func Image(baseConfig *config.Config, com *common.Common) echo.HandlerFunc {
 
 		// Optimize image if wanted
 		if requestConfig.OptimizeImages && requestConfig.ClientData.Width > 0 && requestConfig.ClientData.Height > 0 {
-			img, err = utils.OptimizeImage(img, requestConfig.ClientData.Width, requestConfig.ClientData.Height)
+			bounds := optimizedImageBounds(img.Bounds().Size(), &immichAsset, &requestConfig)
+			img, err = utils.OptimizeImage(img, bounds.X, bounds.Y)
 			if err != nil {
 				return err
 			}

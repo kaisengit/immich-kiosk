@@ -239,6 +239,8 @@ type ClientData struct {
 	Width int `json:"client_width" query:"client_width" form:"client_width"`
 	// Height represents the client's viewport height in pixels
 	Height int `json:"client_height" query:"client_height" form:"client_height"`
+	// PixelRatio converts the viewport dimensions to physical display pixels.
+	PixelRatio float64 `json:"client_pixel_ratio" yaml:"-" query:"client_pixel_ratio" form:"client_pixel_ratio"`
 
 	// FullyScreenOrientation stores the screen orientation from Fully Kiosk Browser
 	FullyScreenOrientation int `json:"fully_screen_orientation" query:"fully_screen_orientation" form:"fully_screen_orientation"`

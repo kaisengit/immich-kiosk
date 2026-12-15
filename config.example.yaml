@@ -15,7 +15,7 @@ clock_source: client
 ## Kiosk behaviour
 duration: 60 # The duration a slide will be displayed (seconds).
 disable_screensaver: false # Ask the browser to request a lock that prevents device screens from dimming or locking.
-optimize_images: false # Whether Kiosk should resize images to match your browser screen dimensions for better performance.
+optimize_images: false # Downsize images for the display, accounting for pixel density, cover and zoom. Enable use_original_image for higher resolution sources.
 image_delivery: url # How images are sent to the browser. url | inline
 use_gpu: true # Enable GPU acceleration for improved performance.
 burn_in_interval: 0 # The interval between burn-in protection cycles (minutes, 0 = disabled).
