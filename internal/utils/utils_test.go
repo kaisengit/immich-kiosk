@@ -1,12 +1,19 @@
 package utils
 
 import (
+	"bytes"
+	"image"
+	"image/color"
+	"image/jpeg"
+	"image/png"
 	"math"
 	"net/url"
 	"reflect"
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/disintegration/imaging"
 )
 
 // TestCombineQueries test to see if referer queries overwrite url queries
@@ -173,6 +180,61 @@ func TestColorContrast(t *testing.T) {
 
 	if textWhite <= textBlack {
 		t.Errorf("white-on-black contrast (%v) should exceed black-on-black (%v)", textWhite, textBlack)
+	}
+}
+
+// TestScaleBrightnessClamps checks that factors pushing channels outside 0-255
+// are clamped rather than wrapping around.
+func TestScaleBrightnessClamps(t *testing.T) {
+	in := color.NRGBA{R: 200, G: 100, B: 0, A: 77}
+
+	tests := []struct {
+		name   string
+		factor float64
+		want   color.NRGBA
+	}{
+		{
+			name:   "Above 255 clamps to 255",
+			factor: 2,
+			want:   color.NRGBA{R: 255, G: 200, B: 0, A: 77},
+		},
+		{
+			name:   "Below 0 clamps to 0",
+			factor: -1,
+			want:   color.NRGBA{R: 0, G: 0, B: 0, A: 77},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := scaleBrightness(imaging.New(1, 1, in), tt.factor).NRGBAAt(0, 0)
+			if got != tt.want {
+				t.Errorf("scaleBrightness(%v, %v) = %v, want %v", in, tt.factor, got, tt.want)
+			}
+		})
+	}
+}
+
+// TestBlurImageDims blurs a single-color image so every output pixel should be
+// the input dimmed by blurredImageBrightnessFactor with alpha untouched.
+func TestBlurImageDims(t *testing.T) {
+	in := color.NRGBA{R: 255, G: 128, B: 3, A: 200}
+	dim := func(v uint8) uint8 { return uint8(math.Round(float64(v) * blurredImageBrightnessFactor)) }
+	want := color.NRGBA{R: dim(in.R), G: dim(in.G), B: dim(in.B), A: in.A}
+
+	got, err := BlurImage(imaging.New(8, 8, in), 10, 0, 0)
+	if err != nil {
+		t.Fatalf("BlurImage returned error: %v", err)
+	}
+
+	bounds := got.Bounds()
+	for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
+		for x := bounds.Min.X; x < bounds.Max.X; x++ {
+			c := color.NRGBAModel.Convert(got.At(x, y)).(color.NRGBA)
+			if c != want {
+				t.Fatalf("pixel (%d, %d) = %v, want %v", x, y, c, want)
+			}
+		}
 	}
 }
 
@@ -901,6 +963,155 @@ func TestContainsWholeWord(t *testing.T) {
 					"ContainsWholeWord(%q, %q) = %v, want %v",
 					tt.a, tt.b, got, tt.want,
 				)
+			}
+		})
+	}
+}
+
+func TestBlurImageSize(t *testing.T) {
+	tests := []struct {
+		name   string
+		size   image.Point
+		amount int
+		client image.Point
+		want   image.Point
+	}{
+		{name: "strong blur", size: image.Pt(720, 540), amount: 10, want: image.Pt(312, 234)},
+		{name: "stronger blur shrinks more", size: image.Pt(720, 540), amount: 20, want: image.Pt(156, 117)},
+		{name: "larger image shrinks to the same size", size: image.Pt(1440, 1080), amount: 20, want: image.Pt(156, 117)},
+		{name: "portrait", size: image.Pt(540, 720), amount: 20, want: image.Pt(117, 156)},
+		{name: "strong blur, smaller than the client", size: image.Pt(720, 540), amount: 20, client: image.Pt(360, 270), want: image.Pt(156, 117)},
+		{name: "strong blur, already fits the client", size: image.Pt(360, 270), amount: 20, client: image.Pt(480, 270), want: image.Pt(156, 117)},
+		{name: "weak blur", size: image.Pt(720, 540), amount: 2, want: image.Pt(720, 540)},
+		{name: "weak blur, larger than the client, wide", size: image.Pt(720, 540), amount: 2, client: image.Pt(360, 300), want: image.Pt(360, 270)},
+		{name: "weak blur, larger than the client, tall", size: image.Pt(720, 1280), amount: 2, client: image.Pt(1920, 1080), want: image.Pt(608, 1080)},
+		{name: "smaller than the client", size: image.Pt(120, 90), amount: 10, client: image.Pt(1920, 1080), want: image.Pt(120, 90)},
+		{name: "no blur", size: image.Pt(720, 540), amount: 0, want: image.Pt(720, 540)},
+		{name: "negative blur", size: image.Pt(720, 540), amount: -10, want: image.Pt(720, 540)},
+		{name: "extremely tall image", size: image.Pt(10, 10_000), amount: 10, client: image.Pt(1920, 1080), want: image.Pt(1, 390)},
+		{name: "extremely wide image", size: image.Pt(10_000, 10), amount: 10, client: image.Pt(1920, 1080), want: image.Pt(390, 1)},
+		{name: "extreme blur", size: image.Pt(720, 540), amount: 1_000_000, want: image.Pt(1, 1)},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			img := image.NewNRGBA(image.Rectangle{Max: tt.size})
+
+			blurred, err := BlurImage(img, tt.amount, tt.client.X, tt.client.Y)
+			if err != nil {
+				t.Fatalf("BlurImage() error = %v", err)
+			}
+
+			if got := blurred.Bounds().Size(); got != tt.want {
+				t.Errorf("size = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestCanSendUnmodified(t *testing.T) {
+	img := image.NewRGBA(image.Rect(0, 0, 8, 8))
+
+	var jpegImg, pngImg bytes.Buffer
+	if err := jpeg.Encode(&jpegImg, img, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := png.Encode(&pngImg, img); err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		name       string
+		imgBytes   []byte
+		isOriginal bool
+		want       bool
+	}{
+		{name: "JPEG preview", imgBytes: jpegImg.Bytes(), want: true},
+		{name: "PNG preview", imgBytes: pngImg.Bytes()},
+		{name: "JPEG original", imgBytes: jpegImg.Bytes(), isOriginal: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, imageMime, err := BytesToImage(tt.imgBytes, tt.isOriginal)
+			if err != nil {
+				t.Fatalf("BytesToImage() error = %v", err)
+			}
+
+			if got := CanSendUnmodified(imageMime, tt.isOriginal); got != tt.want {
+				t.Errorf("CanSendUnmodified(%q, %v) = %v, want %v", imageMime, tt.isOriginal, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestCanSendWithoutDecoding(t *testing.T) {
+	img := image.NewRGBA(image.Rect(0, 0, 8, 8))
+
+	var jpegImg, pngImg bytes.Buffer
+	if err := jpeg.Encode(&jpegImg, img, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := png.Encode(&pngImg, img); err != nil {
+		t.Fatal(err)
+	}
+	full := jpegImg.Bytes()
+
+	tests := []struct {
+		name       string
+		imgBytes   []byte
+		isOriginal bool
+		client     image.Point
+		want       bool
+	}{
+		{name: "JPEG preview", imgBytes: full, want: true},
+		{name: "JPEG preview that fits the client", imgBytes: full, client: image.Pt(8, 8), want: true},
+		{name: "JPEG preview larger than the client", imgBytes: full, client: image.Pt(4, 4)},
+		{name: "truncated JPEG preview", imgBytes: full[:len(full)-10]},
+		{name: "JPEG original", imgBytes: full, isOriginal: true},
+		{name: "PNG preview", imgBytes: pngImg.Bytes()},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, got := CanSendWithoutDecoding(tt.imgBytes, tt.isOriginal, tt.client.X, tt.client.Y); got != tt.want {
+				t.Errorf("CanSendWithoutDecoding() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestOptimizeImage(t *testing.T) {
+	img := image.NewNRGBA(image.Rect(0, 0, 720, 540))
+
+	tests := []struct {
+		name   string
+		client image.Point
+		want   image.Point
+	}{
+		{name: "no client size", client: image.Pt(0, 0), want: image.Pt(720, 540)},
+		{name: "no client width", client: image.Pt(0, 270), want: image.Pt(720, 540)},
+		{name: "negative client size", client: image.Pt(-360, -270), want: image.Pt(720, 540)},
+		{name: "smaller than the client", client: image.Pt(1920, 1080), want: image.Pt(720, 540)},
+		{name: "same size as the client", client: image.Pt(720, 540), want: image.Pt(720, 540)},
+		{name: "wider than the client", client: image.Pt(360, 1080), want: image.Pt(360, 270)},
+		{name: "taller than the client", client: image.Pt(1920, 270), want: image.Pt(360, 270)},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := OptimizeImage(img, tt.client.X, tt.client.Y)
+			if err != nil {
+				t.Fatalf("OptimizeImage() error = %v", err)
+			}
+
+			if size := got.Bounds().Size(); size != tt.want {
+				t.Errorf("size = %v, want %v", size, tt.want)
+			}
+
+			wantSame := tt.want == img.Bounds().Size()
+			if same := got == img; same != wantSame {
+				t.Errorf("returned the input image = %v, want %v", same, wantSame)
 			}
 		})
 	}

@@ -47,6 +47,9 @@ const (
 	CollageSourceSame   string = "same"
 	CollageSourceRandom string = "random"
 
+	VideoPlaybackStartBeginning string = "beginning"
+	VideoPlaybackStartRandom    string = "random"
+
 	CollageLayoutSideBySide string = "2-side-by-side"
 	CollageLayoutWideTop    string = "3-wide-top"
 	CollageLayoutTallLeft   string = "3-tall-left"
@@ -59,6 +62,10 @@ const (
 
 	DefaultVideoCacheDuration int = 10
 	MaxVideoCacheDuration     int = int(math.MaxInt64 / int64(time.Minute))
+
+	DefaultImmichOfflineGracePeriod int = 5
+	ImmichOfflineGracePeriodForever int = -1
+	MaxImmichOfflineGracePeriod     int = int(math.MaxInt64 / int64(time.Minute))
 
 	PortraitOrientation  string = LayoutPortrait
 	LandscapeOrientation string = LayoutLandscape

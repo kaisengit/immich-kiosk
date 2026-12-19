@@ -55,12 +55,12 @@ func videosAvailable() bool {
 	return VideoManager != nil
 }
 
-// withoutUnavailableVideos turns ShowVideos off when video playback is
+// withoutUnavailableVideos turns Videos.Show off when video playback is
 // unavailable, so asset sources skip videos before selection instead of
 // picking one that can never be shown.
 func withoutUnavailableVideos(requestConfig config.Config) config.Config {
-	if requestConfig.ShowVideos && !videosAvailable() {
-		requestConfig.ShowVideos = false
+	if requestConfig.Videos.Show && !videosAvailable() {
+		requestConfig.Videos.Show = false
 	}
 	return requestConfig
 }
@@ -122,13 +122,14 @@ func InitializeRequestData(c *echo.Context, baseConfig *config.Config) (*common.
 
 func RenderError(c *echo.Context, err error, message string, refresh int) error {
 	log.Error(message, "err", err)
+	return renderErrorPage(c, err, message, refresh)
+}
 
-	retry := refresh > 5
-
+func renderErrorPage(c *echo.Context, err error, message string, refresh int) error {
 	return Render(c, http.StatusOK, partials.Error(partials.ErrorData{
 		Title:   "Error " + message,
 		Message: err.Error(),
-		Retry:   retry,
+		Retry:   refresh > 5,
 	}))
 }
 

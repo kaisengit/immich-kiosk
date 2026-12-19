@@ -23,7 +23,6 @@ import (
 	"math"
 	"math/rand/v2"
 	"mime"
-	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -49,8 +48,17 @@ const (
 
 	// sigmaConstant is used to normalise the blur effect across different image sizes.
 	// The value 1300.0 was chosen as it provides consistent blur effects for typical screen resolutions.
-	sigmaConstant          float64 = 1300.0
-	blurredImageBrightness float64 = -20
+	sigmaConstant float64 = 1300.0
+
+	// blurredImageBrightnessFactor controls how much the blurred image is dimmed/brightened.
+	// This is multiplied against each RGB channel in the same way as CSS's brightness() function.
+	blurredImageBrightnessFactor float64 = 0.8
+
+	// maxBlurSigma is the largest sigma (in pixels) used to blur an image.
+	// Images needing a stronger blur are shrunk instead.
+	// The value 3 was chosen as it produces small images that don't generally have visible
+	// artifacts when the browser scales the image back up.
+	maxBlurSigma float64 = 3
 
 	// minMemoryWeight is the minimum weight allowed for memory assets.
 	minMemoryWeight float64 = 0.0001
@@ -162,6 +170,33 @@ func BytesToImage(imgBytes []byte, isOriginal bool) (image.Image, string, error)
 	}
 
 	return img, imageMime, nil
+}
+
+// CanSendUnmodified reports whether image bytes from Immich can be sent to clients as-is instead of re-encoding them.
+// Originals can't be, since their metadata can contain private information (like GPS coordinates).
+// Non-JPEG formats can't since devices may not support other formats (Immich can be set up to use WebP for previews).
+func CanSendUnmodified(mimeType string, isOriginal bool) bool {
+	return !isOriginal && mimeType == kiosk.MimeTypeJpeg
+}
+
+// jpegEOI is the marker that ends a JPEG.
+var jpegEOI = []byte{0xff, 0xd9}
+
+// CanSendWithoutDecoding reports whether imgBytes can be sent to clients as-is, checking only its header
+// and end marker, along with the MIME type it detected.
+// It can be if CanSendUnmodified allows it, the JPEG isn't truncated and OptimizeImage wouldn't resize it
+// to fit width x height.
+func CanSendWithoutDecoding(imgBytes []byte, isOriginal bool, width, height int) (string, bool) {
+	mimeType := ImageMimeType(bytes.NewReader(imgBytes))
+	if !CanSendUnmodified(mimeType, isOriginal) || !bytes.HasSuffix(imgBytes, jpegEOI) {
+		return mimeType, false
+	}
+	if width <= 0 || height <= 0 {
+		return mimeType, true
+	}
+
+	imgConfig, _, err := image.DecodeConfig(bytes.NewReader(imgBytes))
+	return mimeType, err == nil && !needsOptimizing(imgConfig.Width, imgConfig.Height, width, height)
 }
 
 func readOrientation(r io.Reader) orientation {
@@ -347,24 +382,15 @@ func ImageToBase64(img image.Image, mimeType string) (string, error) {
 		}
 	}
 
-	base64Encoding := fmt.Sprintf("data:%s;base64,%s", mimeType, base64.StdEncoding.EncodeToString(buf.Bytes()))
-	return base64Encoding, nil
+	return BytesToBase64(buf.Bytes(), mimeType), nil
 }
 
-// BytesToBase64 converts a byte slice to a base64 encoded string with MIME type prefix.
-// It takes a byte slice representing an image and returns a data URI string suitable
-// for use in HTML/CSS, such as "data:image/jpeg;base64,/9j/4AAQSkZJ...".
-// The function detects the MIME type of the image automatically.
-func BytesToBase64(imgBytes []byte) (string, error) {
-	var base64Encoding string
-
-	mimeType := http.DetectContentType(imgBytes)
-
-	base64Encoding += fmt.Sprintf("data:%s;base64,", mimeType)
-
-	base64Encoding += base64.StdEncoding.EncodeToString(imgBytes)
-
-	return base64Encoding, nil
+// BytesToBase64 converts a byte slice to a base64 encoded data URI string with
+// the given MIME type. It takes a byte slice representing an image and a mime
+// type and returns a data URI string suitable for use in HTML/CSS, such as
+// "data:image/jpeg;base64,/9j/4AAQSkZJ...".
+func BytesToBase64(imgBytes []byte, mimeType string) string {
+	return "data:" + mimeType + ";base64," + base64.StdEncoding.EncodeToString(imgBytes)
 }
 
 // imageFormat retrieves the format name from the image decode config
@@ -384,19 +410,38 @@ func ImageMimeType(r io.Reader) string {
 	return mime.TypeByExtension("." + format)
 }
 
-// BlurImage applies a Gaussian blur to an image with normalized sigma based on image dimensions.
-// It can optionally resize the image first based on client data dimensions.
-func BlurImage(img image.Image, blurrAmount int, isOptimized bool, clientWidth, clientHeight int) (image.Image, error) {
-	blurredImage := img
+// scaleBrightness multiplies each RGB channel by factor, leaving alpha untouched.
+func scaleBrightness(img image.Image, factor float64) *image.NRGBA {
+	var lut [256]uint8
+	for i := range lut {
+		lut[i] = uint8(min(255, max(0, math.Round(float64(i)*factor))))
+	}
+	return imaging.AdjustFunc(img, func(c color.NRGBA) color.NRGBA {
+		return color.NRGBA{R: lut[c.R], G: lut[c.G], B: lut[c.B], A: c.A}
+	})
+}
 
-	if clientWidth != 0 && clientHeight != 0 && !isOptimized {
-		blurredImage = imaging.Fit(blurredImage, clientWidth, clientHeight, imaging.Lanczos)
+// BlurImage applies a Gaussian blur to an image with normalized sigma based on image dimensions.
+// The image is first shrunk to fit the client dimensions (if provided), then shrunk further to as
+// small as the blur can hide.
+func BlurImage(img image.Image, blurrAmount, clientWidth, clientHeight int) (image.Image, error) {
+	width, height := img.Bounds().Dx(), img.Bounds().Dy()
+	sigma := calculateNormalizedSigma(blurrAmount, width, height, sigmaConstant)
+
+	scale := 1.0
+	if clientWidth != 0 && clientHeight != 0 {
+		scale = min(scale, float64(clientWidth)/float64(width), float64(clientHeight)/float64(height))
+	}
+	if sigma > 0 {
+		scale = min(scale, maxBlurSigma/sigma)
 	}
 
-	sigma := calculateNormalizedSigma(blurrAmount, blurredImage.Bounds().Dx(), blurredImage.Bounds().Dy(), sigmaConstant)
+	scaledWidth := max(1, int(math.Round(float64(width)*scale)))
+	scaledHeight := max(1, int(math.Round(float64(height)*scale)))
+	blurredImage := imaging.Resize(img, scaledWidth, scaledHeight, imaging.Box)
 
-	blurredImage = imaging.Blur(blurredImage, sigma)
-	blurredImage = imaging.AdjustBrightness(blurredImage, blurredImageBrightness)
+	blurredImage = imaging.Blur(blurredImage, sigma*scale)
+	blurredImage = scaleBrightness(blurredImage, blurredImageBrightnessFactor)
 
 	return blurredImage, nil
 }
@@ -755,13 +800,7 @@ func CreateQrCode(link string) string {
 		return ""
 	}
 
-	i, err := BytesToBase64(png)
-	if err != nil {
-		log.Error("QR code base64 encoding failed", "link", link, "err", err)
-		return ""
-	}
-
-	return i
+	return BytesToBase64(png, kiosk.MimeTypePng)
 }
 
 // GenerateSharedSecret generates a random 256-bit (32-byte) secret and returns it as a hex string.
@@ -812,16 +851,19 @@ func abs(x int64) int64 {
 	return x
 }
 
-// OptimizeImage resizes an image to the specified dimensions while maintaining aspect ratio.
-// If width or height is 0, the image is returned unmodified.
-func OptimizeImage(img image.Image, width, height int) (image.Image, error) {
-	optimizedImage := img
+// needsOptimizing reports whether OptimizeImage would resize an image of size imgWidth x imgHeight.
+func needsOptimizing(imgWidth, imgHeight, width, height int) bool {
+	return width > 0 && height > 0 && (width < imgWidth || height < imgHeight)
+}
 
-	if width != 0 && height != 0 {
-		optimizedImage = imaging.Fit(img, width, height, imaging.Lanczos)
+// OptimizeImage resizes an image to the specified dimensions while maintaining aspect ratio.
+// If width or height is <=0, or the image already fits, the image is returned unmodified.
+func OptimizeImage(img image.Image, width, height int) (image.Image, error) {
+	if !needsOptimizing(img.Bounds().Dx(), img.Bounds().Dy(), width, height) {
+		return img, nil
 	}
 
-	return optimizedImage, nil
+	return imaging.Fit(img, width, height, imaging.Lanczos), nil
 }
 
 // calculateNormalizedSigma calculates a normalized sigma value for Gaussian blur based on image dimensions.
@@ -831,7 +873,7 @@ func OptimizeImage(img image.Image, width, height int) (image.Image, error) {
 //
 // The formula is: sigma = baseSigma * sqrt(width² + height²) / constant
 func calculateNormalizedSigma(baseSigma int, width, height int, constant float64) float64 {
-	diagonal := math.Sqrt(float64(width*width + height*height))
+	diagonal := math.Hypot(float64(width), float64(height))
 	return float64(baseSigma) * diagonal / constant
 }
 

@@ -74,7 +74,7 @@ frame_padding: 0 # padding (px) around the edge of Kiosk; accepts integer or arr
 hide_cursor: false # Hide cursor/mouse via CSS.
 font_size: 100 # the base font size as a percentage. OMIT the % character
 background_blur: true # display a blurred version of image as background
-background_blur_amount: 10 # amount of blur to apply to background image (sigma)
+background_blur_amount: 20 # amount of blur to apply to background image (sigma)
 theme: fade # which theme to use. fade or solid
 layout: single # which layout to use. single | splitview | collage | portrait | landscape
 
@@ -96,7 +96,11 @@ image_effect_amount: 120
 use_original_image: false # use the original file.
 
 ## Video
-show_videos: false
+videos:
+  show: false
+  exclude_over: 0 # exclude videos over X seconds, 0 for no limit.
+  playback_limit: 0 # max seconds of each video to play, 0 plays the whole video.
+  playback_start: beginning # beginning | random. Only used when playback_limit is above 0.
 live_photos: false
 live_photo_loop_delay: 0
 show_animated_gifs: false
@@ -179,6 +183,7 @@ kiosk:
   fetched_assets_size: 1000
   http_timeout: 20
   video_cache_duration: 10 # minutes a downloaded video is kept after it was last used
+  immich_offline_grace_period: 5 # minutes the current asset stays on screen while Immich is offline (-1 = until Immich is back)
   password: ""
   cache: true # cache select api calls
   prefetch: true # fetch assets in the background

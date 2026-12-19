@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"image/jpeg"
 	"image/png"
 	"io"
 	"net/http"
@@ -19,6 +20,7 @@ import (
 	"github.com/damongolding/immich-kiosk/internal/common"
 	"github.com/damongolding/immich-kiosk/internal/config"
 	"github.com/damongolding/immich-kiosk/internal/i18n"
+	"github.com/damongolding/immich-kiosk/internal/immich"
 	"github.com/labstack/echo/v5"
 )
 
@@ -136,6 +138,28 @@ func respondPNG(t *testing.T, width, height int) http.HandlerFunc {
 	}
 }
 
+// respondJPEG returns a handler that serves a solid-colour JPEG, and the JPEG's bytes.
+func respondJPEG(t *testing.T, width, height int) (http.HandlerFunc, []byte) {
+	t.Helper()
+
+	img := image.NewRGBA(image.Rect(0, 0, width, height))
+	for x := range width {
+		for y := range height {
+			img.Set(x, y, color.RGBA{R: 200, G: 100, B: 50, A: 255})
+		}
+	}
+
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 50}); err != nil {
+		t.Fatalf("respondJPEG: encoding: %v", err)
+	}
+
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "image/jpeg")
+		_, _ = w.Write(buf.Bytes())
+	}, buf.Bytes()
+}
+
 // imageAssetJSON returns the JSON for a minimal, valid Immich image asset.
 func imageAssetJSON(id string, width, height int) string {
 	return fmt.Sprintf(`{"id":%q,"type":"IMAGE","visibility":"timeline","originalMimeType":"image/jpeg",`+
@@ -179,6 +203,7 @@ func newRouteTest(t *testing.T) *routeTest {
 	t.Cleanup(func() { VideoManager = prevVideoManager })
 
 	srv := newFakeImmich(t)
+	t.Cleanup(func() { immich.MarkOnline(srv.URL) })
 
 	cfg := config.New()
 	cfg.ImmichURL = srv.URL
@@ -193,14 +218,14 @@ func newRouteTest(t *testing.T) *routeTest {
 	return &routeTest{t: t, immich: srv, cfg: cfg, com: com}
 }
 
-// serve runs h for a request to target and returns the recorder and the
+// serve runs h for a GET request to target and returns the recorder and the
 // handler's error. It sets the headers routes read: X-Request-ID (on the
 // response, where the request ID middleware puts it) and kiosk-device-id.
-func (rt *routeTest) serve(h echo.HandlerFunc, method, target string) (*httptest.ResponseRecorder, error) {
+func (rt *routeTest) serve(h echo.HandlerFunc, target string) (*httptest.ResponseRecorder, error) {
 	rt.t.Helper()
 
 	e := echo.New()
-	req := httptest.NewRequest(method, target, nil)
+	req := httptest.NewRequest(http.MethodGet, target, nil)
 	req.Header.Set("kiosk-device-id", "test-device-"+strings.ReplaceAll(rt.t.Name(), "/", "-"))
 	rec := httptest.NewRecorder()
 	rec.Header().Set(echo.HeaderXRequestID, "test-request")

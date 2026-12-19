@@ -786,6 +786,103 @@ func TestCheckCollageSource(t *testing.T) {
 	}
 }
 
+func TestCheckVideoPlaybackStart(t *testing.T) {
+	tests := []struct {
+		in   string
+		want string
+	}{
+		{in: "beginning", want: kiosk.VideoPlaybackStartBeginning},
+		{in: "random", want: kiosk.VideoPlaybackStartRandom},
+		{in: " RandoM ", want: kiosk.VideoPlaybackStartRandom},
+		{in: "", want: kiosk.VideoPlaybackStartBeginning},
+		{in: "start", want: kiosk.VideoPlaybackStartBeginning},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.in, func(t *testing.T) {
+			c := New()
+			c.Videos.PlaybackStart = tt.in
+			c.checkVideos()
+			if c.Videos.PlaybackStart != tt.want {
+				t.Errorf("checkVideos(%q) = %q, want %q", tt.in, c.Videos.PlaybackStart, tt.want)
+			}
+		})
+	}
+}
+
+func TestCheckVideos_Deprecated(t *testing.T) {
+	tests := []struct {
+		name        string
+		yaml        string
+		wantShow    bool
+		wantExclude int
+	}{
+		{name: "deprecated keys", yaml: "show_videos: true\nexclude_videos_over: 60\n", wantShow: true, wantExclude: 60},
+		{name: "grouped keys", yaml: "videos:\n  show: true\n  exclude_over: 60\n", wantShow: true, wantExclude: 60},
+		{name: "grouped keys win", yaml: "exclude_videos_over: 60\nvideos:\n  exclude_over: 30\n", wantExclude: 30},
+		{name: "explicit false and zero win", yaml: "show_videos: true\nexclude_videos_over: 60\nvideos:\n  show: false\n  exclude_over: 0\n"},
+		{name: "neither", yaml: "duration: 10\n"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := New()
+			c.V.SetConfigType("yaml")
+			if err := c.V.ReadConfig(strings.NewReader(tt.yaml)); err != nil {
+				t.Fatalf("ReadConfig: %v", err)
+			}
+			if err := c.V.Unmarshal(c); err != nil {
+				t.Fatalf("Unmarshal: %v", err)
+			}
+			c.checkVideos()
+
+			if c.Videos.Show != tt.wantShow || c.Videos.ExcludeOver != tt.wantExclude {
+				t.Errorf("videos = {show: %v, exclude_over: %d}, want {show: %v, exclude_over: %d}",
+					c.Videos.Show, c.Videos.ExcludeOver, tt.wantShow, tt.wantExclude)
+			}
+		})
+	}
+}
+
+func TestVideosEnv(t *testing.T) {
+	t.Setenv("KIOSK_SHOW_VIDEOS", "true")
+	t.Setenv("KIOSK_EXCLUDE_VIDEOS_OVER", "60")
+	t.Setenv("KIOSK_VIDEOS_PLAYBACK_LIMIT", "30")
+	t.Setenv("KIOSK_VIDEOS_PLAYBACK_START", "random")
+
+	c := New()
+	if err := bindEnvironmentVariables(c.V); err != nil {
+		t.Fatalf("bindEnvironmentVariables: %v", err)
+	}
+	c.V.SetEnvPrefix("kiosk")
+	c.V.AutomaticEnv()
+	if err := c.V.Unmarshal(c); err != nil {
+		t.Fatalf("Unmarshal: %v", err)
+	}
+	c.checkVideos()
+
+	want := Videos{Show: true, ExcludeOver: 60, PlaybackLimit: 30, PlaybackStart: kiosk.VideoPlaybackStartRandom}
+	if c.Videos != want {
+		t.Errorf("videos = %+v, want %+v", c.Videos, want)
+	}
+}
+
+func TestVideosQueryOverride(t *testing.T) {
+	c := New()
+
+	req := httptest.NewRequest(http.MethodGet, "/?show_videos=true&exclude_videos_over=60&videos_playback_limit=30&videos_playback_start=RandoM", nil)
+	ctx := echo.New().NewContext(req, httptest.NewRecorder())
+
+	if err := c.ConfigWithOverrides(ctx.QueryParams(), ctx); err != nil {
+		t.Fatalf("ConfigWithOverrides error: %v", err)
+	}
+
+	want := Videos{Show: true, ExcludeOver: 60, PlaybackLimit: 30, PlaybackStart: kiosk.VideoPlaybackStartRandom}
+	if c.Videos != want {
+		t.Errorf("videos = %+v, want %+v", c.Videos, want)
+	}
+}
+
 func TestCheckCollageLayouts(t *testing.T) {
 	tests := []struct {
 		name string
@@ -893,6 +990,9 @@ func TestCheckSchemaCaseInsensitive(t *testing.T) {
 		{name: "excluded_tags differing only in case", key: "excluded_tags", value: []any{"Holiday", "holiday"}, want: true},
 		{name: "up_arrow_action mixed case", key: "up_arrow_action", value: "More-Info", want: true},
 		{name: "up_arrow_action invalid", key: "up_arrow_action", value: "jump", want: false},
+		{name: "videos playback_start mixed case", key: "videos", value: map[string]any{"playback_start": " RandoM "}, want: true},
+		{name: "videos playback_start invalid", key: "videos", value: map[string]any{"playback_start": "middle"}, want: false},
+		{name: "deprecated show_videos", key: "show_videos", value: true, want: true},
 		{name: "config_validation_level mixed case", key: "kiosk", value: map[string]any{"config_validation_level": "Warning"}, want: true},
 		{name: "config_validation_level invalid", key: "kiosk", value: map[string]any{"config_validation_level": "loud"}, want: false},
 	}
@@ -931,6 +1031,43 @@ func TestCheckSchemaVideoCacheDuration(t *testing.T) {
 			}
 			if !checkSchema(settings, kiosk.ConfigValidationError) {
 				t.Errorf("checkSchema(video_cache_duration=%v) = false, want true", value)
+			}
+		})
+	}
+}
+
+// TestImmichOfflineGracePeriod checks the default, -1, 0 and the limits.
+func TestImmichOfflineGracePeriod(t *testing.T) {
+	tests := []struct {
+		name string
+		env  string
+		want int
+	}{
+		{name: "default", env: "", want: kiosk.DefaultImmichOfflineGracePeriod},
+		{name: "env", env: "60", want: 60},
+		{name: "zero", env: "0", want: 0},
+		{name: "minus one keeps the asset", env: "-1", want: kiosk.ImmichOfflineGracePeriodForever},
+		{name: "below minus one uses default", env: "-5", want: kiosk.DefaultImmichOfflineGracePeriod},
+		{name: "too large is clamped", env: "9000000000000000000", want: kiosk.MaxImmichOfflineGracePeriod},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("KIOSK_IMMICH_URL", "http://immich.local")
+			t.Setenv("KIOSK_IMMICH_API_KEY", "12345")
+			t.Setenv("KIOSK_IMMICH_OFFLINE_GRACE_PERIOD", tt.env)
+			if tt.env == "" {
+				if err := os.Unsetenv("KIOSK_IMMICH_OFFLINE_GRACE_PERIOD"); err != nil {
+					t.Fatalf("Unsetenv() error = %v", err)
+				}
+			}
+
+			c := New()
+			if err := c.Load(); err != nil {
+				t.Fatalf("Load() error = %v", err)
+			}
+			if c.Kiosk.ImmichOfflineGracePeriod != tt.want {
+				t.Errorf("ImmichOfflineGracePeriod = %d, want %d", c.Kiosk.ImmichOfflineGracePeriod, tt.want)
 			}
 		})
 	}

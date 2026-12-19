@@ -20,7 +20,6 @@ import (
 	"github.com/damongolding/immich-kiosk/internal/templates/components"
 	imageComponent "github.com/damongolding/immich-kiosk/internal/templates/components/image"
 	videoComponent "github.com/damongolding/immich-kiosk/internal/templates/components/video"
-	"github.com/damongolding/immich-kiosk/internal/utils"
 	"github.com/damongolding/immich-kiosk/internal/webhooks"
 )
 
@@ -142,7 +141,7 @@ func historyAsset(baseConfig *config.Config, com *common.Common, c *echo.Context
 	errGroupWait := g.Wait()
 	if errGroupWait != nil {
 		t := i18n.T()
-		return RenderError(c, errGroupWait, t("processing_images"), requestConfig.Duration)
+		return renderAssetError(c, requestConfig, errGroupWait, t("processing_images"))
 	}
 
 	webhookEvent := webhooks.PreviousHistoryAsset
@@ -154,7 +153,7 @@ func historyAsset(baseConfig *config.Config, com *common.Common, c *echo.Context
 
 	s := transitionHandler(useNextImage, requestConfig.Transition)
 
-	if len(viewData.Assets) > 0 && requestConfig.ShowVideos && viewData.Assets[0].ImmichAsset.Type == immich.VideoType {
+	if len(viewData.Assets) > 0 && requestConfig.Videos.Show && viewData.Assets[0].ImmichAsset.Type == immich.VideoType {
 		return Render(c, http.StatusOK, videoComponent.Video(viewData, com.Secret(), s...))
 	}
 
@@ -264,13 +263,8 @@ func getHistoryAsset(requestConfig config.Config, com *common.Common, requestID,
 			}
 		}
 
-		img, _, byteErr := utils.BytesToImage(imgBytes, requestConfig.UseOriginalImage)
-		if byteErr != nil {
-			return byteErr
-		}
-
 		var err error
-		imgString, imgBlurString, dominantColor, err = prepareImageForView(img, &asset, requestConfig, requestMetadata{
+		imgString, imgBlurString, dominantColor, err = prepareImageForView(imgBytes, &asset, requestConfig, requestMetadata{
 			requestID: requestID,
 			deviceID:  deviceID,
 		}, false)

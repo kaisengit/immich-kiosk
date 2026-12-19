@@ -409,6 +409,18 @@ func (c *Config) checkFetchedAssetsSize() {
 	}
 }
 
+// checkImmichOfflineGracePeriod allows -1 (no limit) up to what a time.Duration can hold.
+func (c *Config) checkImmichOfflineGracePeriod() {
+	switch {
+	case c.Kiosk.ImmichOfflineGracePeriod < kiosk.ImmichOfflineGracePeriodForever:
+		log.Warn("immich_offline_grace_period must be -1 or more, using default", "value", c.Kiosk.ImmichOfflineGracePeriod, "default", kiosk.DefaultImmichOfflineGracePeriod)
+		c.Kiosk.ImmichOfflineGracePeriod = kiosk.DefaultImmichOfflineGracePeriod
+	case c.Kiosk.ImmichOfflineGracePeriod > kiosk.MaxImmichOfflineGracePeriod:
+		log.Warn("immich_offline_grace_period too large, setting to maximum value", "value", c.Kiosk.ImmichOfflineGracePeriod, "max", kiosk.MaxImmichOfflineGracePeriod)
+		c.Kiosk.ImmichOfflineGracePeriod = kiosk.MaxImmichOfflineGracePeriod
+	}
+}
+
 // checkVideoCacheDuration makes sure downloaded videos are kept for at least
 // a minute, and for no longer than a time.Duration can hold.
 func (c *Config) checkVideoCacheDuration() {
@@ -639,6 +651,37 @@ func (c *Config) checkCollageSource() {
 		log.Warn("Invalid collage_source value, using default", "value", c.CollageSource, "default", kiosk.CollageSourceSame)
 		c.CollageSource = kiosk.CollageSourceSame
 	}
+}
+
+// checkVideos moves deprecated top-level video keys into videos, unless the
+// grouped key was set, and falls back to beginning for unknown
+// videos.playback_start values.
+func (c *Config) checkVideos() {
+	if c.ShowVideosDeprecated && !c.isSet("videos.show") {
+		log.Warn("show_videos is deprecated, use videos.show instead")
+		c.Videos.Show = true
+	}
+	c.ShowVideosDeprecated = false
+
+	if c.ExcludeVideosOverDeprecated > 0 && !c.isSet("videos.exclude_over") {
+		log.Warn("exclude_videos_over is deprecated, use videos.exclude_over instead")
+		c.Videos.ExcludeOver = c.ExcludeVideosOverDeprecated
+	}
+	c.ExcludeVideosOverDeprecated = 0
+
+	c.Videos.PlaybackStart = normaliseLowercaseValue(c.Videos.PlaybackStart)
+
+	switch c.Videos.PlaybackStart {
+	case kiosk.VideoPlaybackStartBeginning, kiosk.VideoPlaybackStartRandom:
+	default:
+		log.Warn("Invalid videos.playback_start value, using default", "value", c.Videos.PlaybackStart, "default", kiosk.VideoPlaybackStartBeginning)
+		c.Videos.PlaybackStart = kiosk.VideoPlaybackStartBeginning
+	}
+}
+
+// isSet reports whether key was set in the config file or environment.
+func (c *Config) isSet(key string) bool {
+	return c.V != nil && c.V.IsSet(key)
 }
 
 // checkCollageLayouts drops unknown and repeated collage layouts.

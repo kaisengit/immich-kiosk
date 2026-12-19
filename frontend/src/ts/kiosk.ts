@@ -99,6 +99,12 @@ const timeouts: Record<string, number> = {};
 const FAILED_REQUEST_RETRIES: number = 3 as const;
 let consecutiveFailedRequests = 0;
 
+// Set while asset requests fail, so other successful requests don't hide the offline icon
+let assetRequestsFailing = false;
+
+// Set while an error page or message is on screen instead of an asset
+let messageShown = false;
+
 // Parse kiosk data from the HTML element
 const kioskData: KioskData = JSON.parse(
     document.getElementById("kiosk-data")?.textContent || "{}",
@@ -416,11 +422,23 @@ function addEventListeners(): void {
             return;
         }
 
+        const isAssetRequest = isAssetRequestPath(
+            e.detail.pathInfo.requestPath,
+        );
+
         if (e.detail.successful) {
-            offlineSVG.classList.remove("offline");
+            if (isAssetRequest || isPollingPausedByUser()) {
+                assetRequestsFailing = false;
+            }
+            if (!assetRequestsFailing) {
+                offlineSVG.classList.remove("offline");
+            }
             timeouts[e.detail.pathInfo.requestPath] = 0;
             consecutiveFailedRequests = 0;
         } else {
+            if (isAssetRequest) {
+                assetRequestsFailing = true;
+            }
             offlineSVG.classList.add("offline");
             consecutiveFailedRequests += 1;
             if (consecutiveFailedRequests > FAILED_REQUEST_RETRIES) {
@@ -428,6 +446,19 @@ function addEventListeners(): void {
                 tryRecoveryMode();
             }
         }
+    });
+
+    htmx.on("htmx:afterSwap", (event: Event) => {
+        if (event.target !== kiosk) return;
+
+        const frame = kiosk?.querySelector(
+            `:scope > .frame.${htmx.config.addedClass}`,
+        );
+        if (!frame) return;
+
+        messageShown =
+            frame.classList.contains("frame-error") ||
+            frame.classList.contains("frame-message");
     });
 
     htmx.on("htmx:beforeSend", (event: Event) => {
@@ -704,6 +735,7 @@ type BrowserData = {
     client_width: number;
     client_height: number;
     client_pixel_ratio: number;
+    client_message_shown: boolean;
     fully_version?: string;
     fully_webview_version?: string;
     fully_android_version?: string;
@@ -725,6 +757,7 @@ function clientData(): BrowserData {
         client_height: fullyKiosk.getDisplayDimensions().height,
         // Fully reports physical pixels. Browser viewport dimensions use CSS pixels.
         client_pixel_ratio: fullyKiosk.fully ? 1 : window.devicePixelRatio || 1,
+        client_message_shown: messageShown,
     };
 
     if (kioskData.debug && fullyKiosk.fully !== undefined) {
